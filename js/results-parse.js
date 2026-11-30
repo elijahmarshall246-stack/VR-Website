@@ -326,7 +326,7 @@ window.VRResults = (function(){
         if(isNaN(dm)) dm = scanDate(c);
         var dstr = iDate>=0?cellVal(c[iDate]).trim():"";
         var yr = !isNaN(dm) ? new Date(dm).getFullYear()
-                            : (dstr.match(/(?:19|20)d{2}/)||[null])[0];
+                            : (dstr.match(/\b(?:19|20)\d{2}\b/)||[null])[0];
         if(yr!=null) yr=+yr;
         var ev={ name:name, tab:tab,
           type: iType>=0?cellVal(c[iType]).trim():"",
@@ -413,6 +413,27 @@ window.VRResults = (function(){
     return { overall:overall, knockouts:knockouts, classList:classList.sort() };
   }
 
+  /* A Web-format RallySprint event (js/rsweb.js parse) → the same
+     {overall, knockouts, classList} shape parseEvent returns. Brackets keep
+     every round the sheet ran, Round of 32 included, minus slots nobody raced. */
+  function parseWebEvent(data){
+    var overall=window.VRRsWeb.overall(data.runs, data.classOf);
+    var knockouts=(data.knockouts||[]).map(function(ko){
+      var rounds={};
+      RS_ROUNDS.forEach(function(rk){
+        var l=(ko.rounds[rk]||[]).filter(function(m){
+          return m.slot1.car||m.slot1.driver||m.slot2.car||m.slot2.driver; });
+        if(l.length) rounds[rk]=l;
+      });
+      return { name:ko.name, rounds:rounds };
+    }).filter(function(c){ return Object.keys(c.rounds).length; });
+    return { overall:overall, knockouts:knockouts,
+      classList:(data.classList||[]).slice().sort(function(a,b){ return a.localeCompare(b); }) };
+  }
+  // RallySprint bracket rounds, earliest first, with how deep each one is.
+  var RS_ROUNDS=['R32','R16','QF','SF','F'];
+  var RS_ORDER={R32:-1, R16:0, QF:1, SF:2, F:3};
+
   /* Everyone who took part in a knockout → [{car, driver, order, label, final}].
      `order` says how far into the bracket that slot is (higher = later);
      `final` marks the deciding race (RallySprint F, RallyCross A Final). */
@@ -424,9 +445,9 @@ window.VRResults = (function(){
       });
       return out;
     }
-    ['R16','QF','SF','F'].forEach(function(rk,ri){
+    RS_ROUNDS.forEach(function(rk){
       ((((ko||{}).rounds)||{})[rk]||[]).forEach(function(m){
-        [m.slot1, m.slot2].forEach(function(s){ if(s) out.push({car:s.car, driver:s.driver||'', order:ri, label:rk, final:rk==='F', slot:s}); });
+        [m.slot1, m.slot2].forEach(function(s){ if(s) out.push({car:s.car, driver:s.driver||'', order:RS_ORDER[rk], label:rk, final:rk==='F', slot:s}); });
       });
     });
     return out;
@@ -474,18 +495,30 @@ window.VRResults = (function(){
           gvizTable(WB, ev.tab, R.knockouts||'I1:P',  function(t){ kT=t; rxReady(); });
           return;
         }
-        // RallySprint tab. Two ranges: the full tab, plus KO_RANGE for the
-        // brackets. The event is only parsed once both have landed; losing the
-        // second one costs the SF times but nothing else.
-        var mainRows=null, koRows=null;
-        function ready(){
-          if(--left) return;
-          ev.parsed = mainRows ? parseEvent(buildGrid(mainRows), koRows?buildGrid(koRows):null)
-                               : { overall:[], knockouts:[] };
-          done();
+        // RallySprint tab: an archived copy of the Web tab, read by header
+        // label (js/rsweb.js) …
+        if(window.VRRsWeb){
+          window.VRRsWeb.load(WB, {sheet:ev.tab}, function(got){
+            if(window.VRRsWeb.isWeb(got.q)){
+              ev.format='web'; ev.parsed=parseWebEvent(window.VRRsWeb.parse(got)); done(); return;
+            }
+            legacy();
+          });
+        } else legacy();
+        // … or a tab archived before the Web tab existed. Two ranges: the full
+        // tab, plus KO_RANGE for the brackets. The event is only parsed once both
+        // have landed; losing the second one costs the SF times but nothing else.
+        function legacy(){
+          var mainRows=null, koRows=null;
+          function ready(){
+            if(--left) return;
+            ev.parsed = mainRows ? parseEvent(buildGrid(mainRows), koRows?buildGrid(koRows):null)
+                                 : { overall:[], knockouts:[] };
+            done();
+          }
+          gviz(WB, ev.tab, FETCH_RANGE, function(rows){ mainRows=rows; ready(); });
+          gviz(WB, ev.tab, KO_RANGE,    function(rows){ koRows=rows;   ready(); });
         }
-        gviz(WB, ev.tab, FETCH_RANGE, function(rows){ mainRows=rows; ready(); });
-        gviz(WB, ev.tab, KO_RANGE,    function(rows){ koRows=rows;   ready(); });
       });
     });
   }
@@ -508,7 +541,7 @@ window.VRResults = (function(){
       });
       return out;
     }
-    ['R16','QF','SF','F'].forEach(function(rk){
+    RS_ROUNDS.forEach(function(rk){
       ((((ko||{}).rounds)||{})[rk]||[]).forEach(function(m){
         [m.slot1, m.slot2].forEach(function(s){
           if(!s) return;

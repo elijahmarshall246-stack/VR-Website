@@ -1,20 +1,29 @@
 window.VR_CONFIG = {
 
   live: {
-    sheetId: '1KmJvICKMVe44DewudUdgdW9AhC_Rif83u6CwELpvZls',
-
+    // Class chips on the live RallySprint board. Classes come from the Web
+    // tab's qualifying table (see rs below).
     classFilter: {
       enabled: true,
-      gid: '29911604',
-      range: '',
-      driverColumn: 'D',
-      classColumn:  'A',
       allLabel: 'All Classes',
     },
 
     events: {
       sheetId: '1ghHvvVe4kNnkVUbYTsBHxrfB2MLH-erhOCvlOBbU3Uc',
       gid:     '1914616841',
+    },
+  },
+
+  // RallySprint results (js/board.js live, js/rsweb.js reader): the "Web" tab of
+  // MASTER Streaming RS. Archived RallySprint events are values-only copies of
+  // the same tab and are read with the same ranges.
+  rs: {
+    sheetId: '1KmJvICKMVe44DewudUdgdW9AhC_Rif83u6CwELpvZls',   // MASTER Streaming RS
+    gid:     '119230625',                                      // "Web" tab
+    ranges: {
+      qualifying: 'A1:F',   // Round | Heat | Class | No | Driver | Time
+      knockouts:  'H1:O',   // Class | Round | Match | Slot | No | Driver | Time | Result
+      settings:   'Q1:R',   // Setting | Value
     },
   },
 

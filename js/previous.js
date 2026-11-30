@@ -295,8 +295,8 @@
     var bracket=el('lbBracket');
     if(!catData||!Object.keys(catData.rounds).length){
       bracket.innerHTML='<div class="lb__bempty">No knockout data for this class.</div>'; return; }
-    var ROUND_LABELS={R16:'Round of 16',QF:'Quarter-Finals',SF:'Semi-Finals',F:'Finals'};
-    var ROUNDS=['R16','QF','SF','F'], html='';
+    var ROUND_LABELS={R32:'Round of 32',R16:'Round of 16',QF:'Quarter-Finals',SF:'Semi-Finals',F:'Finals'};
+    var ROUNDS=['R32','R16','QF','SF','F'], html='';
     ROUNDS.forEach(function(rk){
       var matches=catData.rounds[rk]||[]; if(!matches.length) return;
       html+='<div class="lb__bround"><div class="lb__broundhead">'+(ROUND_LABELS[rk]||rk)+'</div><div class="lb__bmatches">';
@@ -424,6 +424,25 @@
         return parseKO(K, hr+1, knockoutName(K, hr+1, i), end);
       })
       .filter(function(c){ return Object.keys(c.rounds).length; });
+    showKnockouts();
+  }
+
+  /* An archived copy of the RallySprint "Web" tab (js/rsweb.js), read by
+     header label. Tabs archived before the Web tab existed go through render()
+     above until they are converted. */
+  function renderWeb(data){
+    carNames={};
+    classMap={}; Object.keys(data.classMap||{}).forEach(function(k){ classMap[k]=data.classMap[k]; });
+    classList=(data.classList||[]).slice().sort(function(a,b){ return a.localeCompare(b); });
+    renderOverall(window.VRRsWeb.overall(data.runs));
+    renderHeats(data.runs);
+    knockoutData=(data.knockouts||[]).map(function(ko){
+      return { name:ko.name, rounds:window.VRRsWeb.shapeRounds(ko.rounds,{live:false}) };
+    }).filter(function(c){ return Object.keys(c.rounds).length; });
+    showKnockouts();
+  }
+
+  function showKnockouts(){
     buildCatButtons();
     var anyKO=knockoutData.length>0;
     var koTab=el('lbTabs').querySelector('[data-view="1"]');
@@ -511,8 +530,23 @@
       });
       return;
     }
-    if(cache[ev.tab]){ render(cache[ev.tab].G, cache[ev.tab].GK); enterDetail(ev); return; }
+    var c=cache[ev.tab];
+    if(c){ if(c.web) renderWeb(c.web); else render(c.G, c.GK); enterDetail(ev); return; }
     showOnly('loading');
+    // Web-format tab? Read it by header label; otherwise fall back to the old layout.
+    if(window.VRRsWeb){
+      window.VRRsWeb.load(WB, {sheet:ev.tab}, function(got){
+        if(window.VRRsWeb.isWeb(got.q)){
+          var data=window.VRRsWeb.parse(got);
+          cache[ev.tab]={web:data}; renderWeb(data); enterDetail(ev); return;
+        }
+        loadLegacy(ev);
+      });
+      return;
+    }
+    loadLegacy(ev);
+  }
+  function loadLegacy(ev){
     // Two ranges in parallel: the full tab for qualifying, and KO_RANGE for the
     // brackets. Losing the second one only costs the SF times, so it is not fatal.
     var pending=2, gMain=null, gKo=null, failed=false;
