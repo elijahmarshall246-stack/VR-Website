@@ -1,23 +1,8 @@
-/* Shared results parser for Vaucluse Raceway event tabs.
-   Extracts qualifying times + knockout outcomes from a single event grid so
-   pages (e.g. the stats page) can aggregate without re-implementing the sheet
-   layout. Mirrors the parsing used by js/previous.js; kept standalone so the
-   working past-events page is not disturbed. Exposes window.VRResults. */
+/* Shared results loader for the archived Vaucluse Raceway events, used by the
+   stats pages. RallySprint tabs are saved copies of the Web tab, read through
+   js/rsweb.js; RallyCross/RallyChase tabs are read by header label below.
+   Exposes window.VRResults. */
 window.VRResults = (function(){
-  var HEATS = { heatCol:0, runLabels:['Qualifying 1','Qualifying 2','Qualifying 3','Qualifying 4'],
-    blocks:[ {num:2,driver:3,time:4}, {num:7,driver:8,time:9}, {num:12,driver:13,time:14}, {num:17,driver:18,time:19} ] };
-
-  var KO = {
-    carCol: { R16:1, QF:5, SF:9, F:13 },
-    rounds: {
-      R16: [[8,2,4],[1,6,8],[4,10,12],[5,14,16],[6,18,20],[3,22,24],[2,26,28],[7,30,32]],
-      QF:  [[4,3,7],[1,11,15],[2,19,23],[3,27,31]],
-      SF:  [[2,5,13],[1,21,29]],
-      F:   [[1,9,25]],
-    },
-    winner: { row:17, col:17 },
-  };
-  var KO_NAMES = ['BimmaCup','BimmaCup Jr.','Touring','AWD'];
   var SENTINEL = 30*60000;
 
   // Spreadsheet error values (#REF!, #N/A, …) leak out of the sheet as ordinary
@@ -81,158 +66,14 @@ window.VRResults = (function(){
      time at all; every caller already handles null, so this one guard covers
      sorting, records, personal bests and the bracket winner comparisons. */
   function parseTime(v){ var n=parseTimeRaw(v); return (typeof n==='number'&&isFinite(n)&&n>0) ? n : null; }
-  /* The raw cell text is rendered verbatim in brackets, so a zero time has to be
-     recognised there too. Kept separate from parseTime so DNF/DNS still shows. */
-  function isZeroTime(v){ var s=String(v==null?'':v).trim(); return /^[0:.]+$/.test(s) && s.indexOf('0')>=0; }
   function fmtTime(ms){ if(ms==null) return '—'; var t=Math.round(ms);
     var m=Math.floor(t/60000); t-=m*60000; var s=Math.floor(t/1000), mm=t-s*1000;
     return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')+':'+String(mm).padStart(3,'0'); }
 
-  function buildGrid(rows){ return rows.map(function(r){ return (r.c||[]).map(function(x){ return cellVal(x); }); }); }
-  function gv(G,r,c){ var row=G[r]; if(!row) return ''; var v=row[c]; return v==null?'':String(v).trim(); }
-  function findRow(G, from, test){ for(var r=from;r<G.length;r++){ if(test(G[r]||[], r)) return r; } return -1; }
-  function rowHasExact(row, text){ for(var c=0;c<row.length;c++){ if(String(row[c]||'').trim().toLowerCase()===text) return true; } return false; }
-
-  // Parse one event grid → { overall:[{num,driver,ms,round,class}], knockouts:[{name,rounds}], classList }
-  function parseEvent(G, GK){
-    var carNames={}, classMap={}, classList=[];
-    function classOf(driver){ return classMap[norm(driver)]||''; }
-
-    function parseHeats(start, end){
-      var runs=HEATS.runLabels.map(function(l){return {label:l, heats:[]};});
-      var curHeat='', rowsByHeat={};
-      for(var r=start;r<end;r++){
-        var hn=gv(G,r,HEATS.heatCol); if(hn) curHeat=hn;
-        if(!curHeat) continue;
-        HEATS.blocks.forEach(function(b,bi){
-          var num=gv(G,r,b.num), drv=gv(G,r,b.driver);
-          if(!drv&&!num) return;
-          if(num&&drv&&!carNames[num]) carNames[num]=drv;
-          if(!rowsByHeat[bi]) rowsByHeat[bi]={};
-          if(!rowsByHeat[bi][curHeat]) rowsByHeat[bi][curHeat]=[];
-          rowsByHeat[bi][curHeat].push({num:num, driver:drv, ms:parseTime(gv(G,r,b.time))});
-        });
-      }
-      HEATS.blocks.forEach(function(b,bi){ var map=rowsByHeat[bi]||{};
-        Object.keys(map).forEach(function(hn){ runs[bi].heats.push({heat:hn, entries:map[hn]}); }); });
-      // Events that don't run a Qualifying 4 leave those columns empty; drop the
-      // run so nothing downstream sees a phantom round.
-      return runs.filter(function(run){ return run.heats.length; });
-    }
-    function deriveOverall(runs){
-      var best={};
-      runs.forEach(function(run){ run.heats.forEach(function(h){ h.entries.forEach(function(e){
-        if(e.ms==null||e.ms>=SENTINEL) return; var k=String(e.num);
-        if(!best[k]||e.ms<best[k].ms) best[k]={num:e.num,driver:e.driver,ms:e.ms,round:run.label};
-      });});});
-      var rows=Object.keys(best).map(function(k){var d=best[k];return {id:String(d.num),num:d.num,driver:d.driver,ms:d.ms,round:d.round};});
-      rows.sort(function(a,b){return a.ms-b.ms;});
-      return rows;
-    }
-    function parseFastestClass(start, end){
-      classMap={}; var order=[];
-      for(var r=start;r<end;r++){
-        var cls=gv(G,r,0), drv=gv(G,r,5), car=gv(G,r,4);
-        if(!cls||!drv) continue;
-        if(/^class$/i.test(cls)||/^driver(\s*name)?$/i.test(drv)||/^knockouts/i.test(cls)) continue;
-        if(car&&!carNames[car]) carNames[car]=drv;
-        classMap[norm(drv)]=cls;
-        if(order.indexOf(cls)===-1) order.push(cls);
-      }
-      order.sort(function(a,b){return a.localeCompare(b);});
-      classList=order;
-    }
-    function knockoutName(K, O, i){
-      for(var r=O-1; r>=0 && r>O-6; r--){
-        var a=gv(K,r,0);
-        if(/^knockouts/i.test(a)){
-          var raw=a.replace(/^knockouts/i,'').trim();
-          if(/jr/i.test(raw)) return 'BimmaCup Jr.';
-          if(/touring/i.test(raw)) return 'Touring';
-          if(/awd/i.test(raw)) return 'AWD';
-          if(/bimma/i.test(raw)) return 'BimmaCup';
-          if(raw) return raw;
-        }
-      }
-      return KO_NAMES[i] || ('Class '+(i+1));
-    }
-    function parseKO(K, O, name, end){
-      if(end==null) end=K.length;
-      var EMPTY={car:'',driver:'',time:''};
-      var slot=function(rr,c){ var R=O+rr; if(R>=end) return EMPTY;
-        var car=gv(K,R,c), driver=gv(K,R,c+1);
-        if(car&&!driver&&carNames[car]) driver=carNames[car];
-        var tm=gv(K,R,c+2);
-        return {car:car, driver:driver, time:isZeroTime(tm)?'':tm}; };
-      var rounds={};
-      ['R16','QF','SF','F'].forEach(function(rk){
-        var col=KO.carCol[rk];
-        var l=KO.rounds[rk].map(function(m){ return {match:m[0], slot1:slot(m[1],col), slot2:slot(m[2],col)}; });
-        var filled=l.filter(function(m){ return m.slot1.car||m.slot1.driver||m.slot2.car||m.slot2.driver; });
-        if(filled.length) rounds[rk]=filled;
-      });
-      var winnerRow=O+KO.winner.row;
-      var winnerCar=winnerRow<end ? gv(K, winnerRow, KO.winner.col) : '';
-      var fm=rounds['F'];
-      if(fm&&fm.length){ var f=fm[0];
-        if(winnerCar){ f.slot1.winner=f.slot1.car===winnerCar; f.slot2.winner=f.slot2.car===winnerCar; }
-        else{ var t0=parseTime(f.slot1.time),t1=parseTime(f.slot2.time);
-          if(t0!=null&&t1!=null){ f.slot1.winner=t0<=t1; f.slot2.winner=!f.slot1.winner; }
-          else if(t0!=null) f.slot1.winner=true; else if(t1!=null) f.slot2.winner=true; } }
-      return { name:name, rounds:rounds };
-    }
-
-    var heatsHdr = findRow(G, 0, function(row){ return rowHasExact(row, 'qualifying 1'); });
-    var fastTitle = findRow(G, 0, function(row){ return row.some(function(v){ return /^fastest qualifying/i.test(String(v).trim()); }); });
-    var koHeaders=[];
-    for(var r=0;r<G.length;r++){ if(/^knockouts/i.test(String((G[r]||[])[0]||'').trim())) koHeaders.push(r); }
-    var firstKO = koHeaders.length ? koHeaders[0] : G.length;
-
-    var heatsEnd = fastTitle>=0 ? fastTitle : firstKO;
-    var runs = heatsHdr>=0 ? parseHeats(heatsHdr+1, heatsEnd) : [];
-
-    if(fastTitle>=0){
-      var fastHdr = findRow(G, fastTitle, function(row){ return rowHasExact(row, 'driver name'); });
-      if(fastHdr>=0) parseFastestClass(fastHdr+1, firstKO);
-    }
-
-    var overall = deriveOverall(runs).map(function(d){ d.class = classOf(d.driver); return d; });
-    /* Brackets are read from the KO_RANGE grid when it is available, so the
-       semi-final times in column L survive gviz's per-column type inference —
-       see KO_RANGE. Separate fetch, separate row numbering, so its "Knockouts"
-       headers are located again inside it. */
-    var K = G, koHeadersK = koHeaders;
-    if(GK && GK.length){
-      var hk=[];
-      for(var kr=0;kr<GK.length;kr++){ if(/^knockouts/i.test(String((GK[kr]||[])[0]||'').trim())) hk.push(kr); }
-      // Only trust the narrower grid if it still covers every bracket.
-      if(hk.length>=koHeaders.length){ K=GK; koHeadersK=hk; }
-    }
-
-    var knockouts = koHeadersK.map(function(hr,i){
-      var end = i+1<koHeadersK.length ? koHeadersK[i+1] : K.length;
-      return parseKO(K, hr+1, knockoutName(K, hr+1, i), end);
-    }).filter(function(c){ return Object.keys(c.rounds).length; });
-
-    return { overall: overall, knockouts: knockouts, classList: classList };
-  }
-
   /* ===== Event index loading =================================================
      Reads the Index tab, then every event tab, and hands back fully parsed
      events. Shared by the stats pages so they agree on dates, slugs and
-     parsing. (js/previous.js keeps its own copy — it predates this module and
-     is left untouched.) */
-  var FETCH_RANGE = 'A1:U240';
-
-  /* Second range, used only for the knockout brackets. gviz infers one type per
-     column across the requested range and returns null for every cell that does
-     not match it. Every bracket time column (D for R16, H for QF, L for SF)
-     shares its column with numbers higher up the tab — finishing positions and
-     the Fastest Qualifying table — so over A1:U240 they type as numbers and the
-     times, being text, are silently dropped. Starting below those blocks leaves
-     only times in them. Mirrors KO_RANGE in js/previous.js; see there for the
-     row-60 reasoning and the verification across all 18 archived events. */
-  var KO_RANGE = 'A60:U240';
+     parsing. */
   var _seq = 0;
 
   function gviz(wb, tab, range, cb){
@@ -350,62 +191,32 @@ window.VRResults = (function(){
      treat both alike. Each knockout is {name:<class>, format:'rx', races:[…],
      rounds:{}} — races hold any number of cars, so the two-slot `rounds` stays
      empty and the helpers below (koEntrants, finalResult, finalPlace, koRuns)
-     handle both shapes. Same parsing rules as js/rxboard.js. */
+     handle both shapes. Read with js/rxweb.js, the same reader as the live board. */
   function rxTypes(){ return (((window.VR_CONFIG||{}).rx||{}).eventTypes||['RallyCross','RallyChase']).map(norm); }
   function isRxEvent(ev){ return rxTypes().indexOf(norm(ev&&ev.type))>=0; }
-  function rxRanges(){ return (((window.VR_CONFIG||{}).rx||{}).ranges)||{}; }
-
-  function gvizTable(wb, tab, range, cb){
-    var cbName='__vrResT'+(++_seq);
-    var s=document.createElement('script');
-    window[cbName]=function(resp){ delete window[cbName]; s.remove(); cb(resp&&resp.status==='ok'?resp.table:null); };
-    s.onerror=function(){ delete window[cbName]; s.remove(); cb(null); };
-    s.src='https://docs.google.com/spreadsheets/d/'+wb+'/gviz/tq?sheet='+encodeURIComponent(tab)+
-      '&headers=1&range='+encodeURIComponent(range)+'&tqx=out:json;responseHandler:'+cbName;
-    document.head.appendChild(s);
-  }
-  // Table -> [{key:value}] by header label; falls back to reading the labels
-  // off the first row when gviz didn't treat it as a header.
-  function rxRecords(table, want){
-    var rows=(table&&table.rows)||[], keys=Object.keys(want);
-    function indexFrom(labels){ var idx={}; keys.forEach(function(k){ idx[k]=labels.indexOf(norm(want[k])); }); return idx; }
-    function found(idx){ return keys.filter(function(k){ return idx[k]>=0; }).length; }
-    var idx=indexFrom(((table&&table.cols)||[]).map(function(c){ return norm(c&&c.label); }));
-    if(found(idx)<keys.length && rows.length){
-      var alt=indexFrom(((rows[0]&&rows[0].c)||[]).map(function(c){ return norm(cellVal(c)); }));
-      if(found(alt)>found(idx)){ idx=alt; rows=rows.slice(1); }
-    }
-    return rows.map(function(r){ var o={}, c=r.c||[];
-      keys.forEach(function(k){ o[k]=idx[k]>=0?cellVal(c[idx[k]]).trim():''; }); return o; });
-  }
   var RX_STAGE = { QF:{order:1,label:'QF'}, SF:{order:2,label:'SF'}, BFINAL:{order:2.5,label:'B Final'},
                    AFINAL:{order:3,label:'A Final'}, FINAL:{order:3,label:'Final'} };
   function rxStage(key){ return RX_STAGE[key] || RX_STAGE[key.replace(/\d+$/,'')] || {order:0,label:key}; }
   function isNumText(v){ return /^\s*\d+\s*$/.test(String(v==null?'':v)); }
 
-  function parseRxEvent(qTable, kTable){
+  // A RallyCross Web tab read by js/rxweb.js ({runs, ko}) → the stats shape.
+  function parseRxEvent(data){
     // Qualifying → each car's best valid time across every round.
     var best={};
-    rxRecords(qTable,{round:'Round',cls:'Class',num:'No',driver:'Driver',time:'Time'}).forEach(function(r){
-      if(!/^Q\d+$/i.test(r.round.replace(/\s+/g,'')) || !r.driver) return;
-      var ms=parseTime(r.time); if(ms==null||ms>=SENTINEL) return;
-      var k=r.num||r.driver;
-      if(!best[k]||ms<best[k].ms) best[k]={id:String(k), num:r.num, driver:r.driver, ms:ms, round:r.round.toUpperCase(), 'class':r.cls};
-    });
+    (data.runs||[]).forEach(function(run){ run.heats.forEach(function(h){ h.entries.forEach(function(e){
+      if(!e.driver || e.ms==null || e.ms>=SENTINEL) return;
+      var k=e.num||e.driver;
+      if(!best[k]||e.ms<best[k].ms) best[k]={id:String(k), num:e.num, driver:e.driver, ms:e.ms, round:run.label, 'class':e.cls};
+    }); }); });
     var overall=Object.keys(best).map(function(k){ return best[k]; }).sort(function(a,b){ return a.ms-b.ms; });
 
     // Knockouts → one entry per class, races in running order.
-    var byClass={}, order=[];
-    rxRecords(kTable,{cls:'Class',race:'Race',num:'No',driver:'Driver',time:'Time',finish:'Finish'}).forEach(function(r,i){
-      if(!r.cls||!r.race||(!r.driver&&!r.num)) return;
-      if(!byClass[r.cls]){ byClass[r.cls]={}; order.push(r.cls); }
-      var key=r.race.toUpperCase().replace(/\s+/g,'');
-      var race=byClass[r.cls][key]||(byClass[r.cls][key]={key:key, name:r.race, entries:[], _i:i});
-      race.entries.push({car:r.num, driver:r.driver, time:r.time, ms:parseTime(r.time), finish:r.finish});
-    });
-    var knockouts=order.map(function(cls){
-      var races=Object.keys(byClass[cls]).map(function(k){ return byClass[cls][k]; })
-        .sort(function(a,b){ return rxStage(a.key).order-rxStage(b.key).order || a._i-b._i; });
+    var ko=data.ko||{classOrder:[],byClass:{}};
+    var knockouts=ko.classOrder.map(function(cls){
+      var races=ko.byClass[cls].map(function(race){
+        return { key:race.key, name:race.name, entries:race.entries.map(function(e){
+          return { car:e.num, driver:e.driver, time:e.timeTxt, ms:e.ms, finish:e.finish }; }) };
+      });
       return { name:cls, format:'rx', races:races, rounds:{} };
     });
     var classList=[];
@@ -413,8 +224,8 @@ window.VRResults = (function(){
     return { overall:overall, knockouts:knockouts, classList:classList.sort() };
   }
 
-  /* A Web-format RallySprint event (js/rsweb.js parse) → the same
-     {overall, knockouts, classList} shape parseEvent returns. Brackets keep
+  /* A Web-format RallySprint event (js/rsweb.js parse) → the
+     {overall, knockouts, classList} shape the stats pages use. Brackets keep
      every round the sheet ran, Round of 32 included, minus slots nobody raced. */
   function parseWebEvent(data){
     var overall=window.VRRsWeb.overall(data.runs, data.classOf);
@@ -481,44 +292,27 @@ window.VRResults = (function(){
       if(!total){ cb(events); return; }
       if(opts.onProgress) opts.onProgress(0,total);
       events.forEach(function(ev){
-        var left=2;
         function done(){
           got++; if(opts.onProgress) opts.onProgress(got,total);
           if(got===total) cb(events);
         }
         if(isRxEvent(ev)){
-          // RallyCross-format tab: the Qualifying and Knockouts tables.
-          var R=rxRanges(), qT=null, kT=null;
-          var rxReady=function(){ if(--left) return;
-            ev.format='rx'; ev.parsed=parseRxEvent(qT,kT); done(); };
-          gvizTable(WB, ev.tab, R.qualifying||'A1:G', function(t){ qT=t; rxReady(); });
-          gvizTable(WB, ev.tab, R.knockouts||'I1:P',  function(t){ kT=t; rxReady(); });
+          // RallyCross-format tab: an archived copy of the RX Web tab (js/rxweb.js).
+          ev.format='rx';
+          if(!window.VRRxWeb){ ev.parsed={ overall:[], knockouts:[], classList:[] }; done(); return; }
+          window.VRRxWeb.load(WB, 'sheet='+encodeURIComponent(ev.tab), null, function(got){
+            ev.parsed=parseRxEvent(window.VRRxWeb.parse(got)); done(); });
           return;
         }
         // RallySprint tab: an archived copy of the Web tab, read by header
-        // label (js/rsweb.js) …
-        if(window.VRRsWeb){
-          window.VRRsWeb.load(WB, {sheet:ev.tab}, function(got){
-            if(window.VRRsWeb.isWeb(got.q)){
-              ev.format='web'; ev.parsed=parseWebEvent(window.VRRsWeb.parse(got)); done(); return;
-            }
-            legacy();
-          });
-        } else legacy();
-        // … or a tab archived before the Web tab existed. Two ranges: the full
-        // tab, plus KO_RANGE for the brackets. The event is only parsed once both
-        // have landed; losing the second one costs the SF times but nothing else.
-        function legacy(){
-          var mainRows=null, koRows=null;
-          function ready(){
-            if(--left) return;
-            ev.parsed = mainRows ? parseEvent(buildGrid(mainRows), koRows?buildGrid(koRows):null)
-                                 : { overall:[], knockouts:[] };
-            done();
-          }
-          gviz(WB, ev.tab, FETCH_RANGE, function(rows){ mainRows=rows; ready(); });
-          gviz(WB, ev.tab, KO_RANGE,    function(rows){ koRows=rows;   ready(); });
-        }
+        // label (js/rsweb.js). A tab that can't be read counts as empty.
+        var EMPTY={ overall:[], knockouts:[], classList:[] };
+        if(!window.VRRsWeb){ ev.parsed=EMPTY; done(); return; }
+        window.VRRsWeb.load(WB, {sheet:ev.tab}, function(got){
+          ev.format='web';
+          ev.parsed = got && window.VRRsWeb.isWeb(got.q) ? parseWebEvent(window.VRRsWeb.parse(got)) : EMPTY;
+          done();
+        });
       });
     });
   }
@@ -577,10 +371,8 @@ window.VRResults = (function(){
   }
 
   return {
-    parseEvent: parseEvent,
     finalResult: finalResult,
     koRuns: koRuns,
-    buildGrid: buildGrid,
     parseTime: parseTime,
     fmtTime: fmtTime,
     cellVal: cellVal,

@@ -26,9 +26,17 @@
     mod4wd:      'AWD',            // RallyChase 2024 spelling
     miata:       'Miata',          // RallyCross 2022
     open:        'Open',           // RallyCross 2021
+    swift:       'Swift Cup',      // RallySprint 29 Nov 2026 ("SWIFT")
+    swiftcup:    'Swift Cup',
   };
-  var CLASS_ORDER = ['BimmaCup','BimmaCup Jr.','Touring','AWD','Miata','Open'];
-  function canonClass(raw){ return raw ? (CLASS_ALIASES[VRR.norm(raw)] || null) : null; }
+  var CLASS_ORDER = ['BimmaCup','BimmaCup Jr.','Touring','AWD','Swift Cup','Miata','Open'];
+  // Known spellings map to one name; any other class is kept as the sheet
+  // writes it, so a new class shows up without a code change.
+  function canonClass(raw){
+    var s=String(raw==null?'':raw).trim().replace(/\s+/g,' ');
+    if(!s || VRR.isErrText(s)) return null;
+    return CLASS_ALIASES[VRR.norm(s)] || s;
+  }
   function classSort(a,b){ var ia=CLASS_ORDER.indexOf(a), ib=CLASS_ORDER.indexOf(b);
     return (ia<0?99:ia)-(ib<0?99:ib) || a.localeCompare(b); }
 

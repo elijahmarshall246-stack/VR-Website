@@ -4,40 +4,6 @@
   var WB   = CFG.workbookId || '';
   var configured = WB && !/^TODO/i.test(WB);
 
-  var FETCH_RANGE = 'A1:U240';
-
-  /* Knockout brackets are read from a SECOND fetch that starts below both the
-     qualifying block and the Fastest Qualifying table, because gviz infers one
-     type per column across whatever range it is asked for and returns null for
-     every cell that does not match. Each bracket time column shares its column
-     with numbers higher up the tab — D with the qualifying positions, H and L
-     likewise — so over A1:U240 gviz types them as numbers and silently drops the
-     times, which are text. That also empties whole rows, which gviz then drops
-     as well, shifting every offset below.
-
-     Row 60 is below the last of those numeric blocks and above the first
-     bracket. Verified against all 18 archived events: D, H, L and P all type as
-     string, all four "Knockouts" headers survive, and no event loses a time
-     (many gain — SF goes 0 -> 4-12, and QF recovers on several tabs). Do not
-     raise this without re-checking: too high clips the first bracket, too low
-     lets the numbers back in and re-types the column. parseEvent falls back to
-     the full grid if this range turns out to have clipped a bracket. */
-  var KO_RANGE = 'A60:U240';
-
-  var HEATS = { heatCol:0, runLabels:['Qualifying 1','Qualifying 2','Qualifying 3','Qualifying 4'],
-    blocks:[ {num:2,driver:3,time:4}, {num:7,driver:8,time:9}, {num:12,driver:13,time:14}, {num:17,driver:18,time:19} ] };
-
-  var KO = {
-    carCol: { R16:1, QF:5, SF:9, F:13 },
-    rounds: {
-      R16: [[8,2,4],[1,6,8],[4,10,12],[5,14,16],[6,18,20],[3,22,24],[2,26,28],[7,30,32]],
-      QF:  [[4,3,7],[1,11,15],[2,19,23],[3,27,31]],
-      SF:  [[2,5,13],[1,21,29]],
-      F:   [[1,9,25]],
-    },
-    winner: { row:17, col:17 },
-  };
-  var KO_NAMES = ['BimmaCup','BimmaCup Jr.','Touring','AWD'];
   var SENTINEL = 30*60000;
   var SHOW_WINNER = true;
 
@@ -57,7 +23,7 @@
 
   var events = [], cache = {}, knockoutData = [], _seq = 0;
   var activeType = '__all', activeYear = '__all', activeClass = '__all';
-  var classMap = {}, classList = [], carNames = {};
+  var classMap = {}, classList = [];
 
   function esc(s){ return String(s).replace(/[&<>]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;'}[c];}); }
   // Spreadsheet error values leak out of the sheet as ordinary text; read them
@@ -122,18 +88,11 @@
      time at all; every caller already handles null, so this one guard covers
      sorting, records, personal bests and the bracket winner comparisons. */
   function parseTime(v){ var n=parseTimeRaw(v); return (typeof n==='number'&&isFinite(n)&&n>0) ? n : null; }
-  /* The raw cell text is rendered verbatim in brackets, so a zero time has to be
-     recognised there too. Kept separate from parseTime so DNF/DNS still shows. */
-  function isZeroTime(v){ var s=String(v==null?'':v).trim(); return /^[0:.]+$/.test(s) && s.indexOf('0')>=0; }
   function fmtTime(ms){ if(ms==null) return '—'; var t=Math.round(ms);
     var m=Math.floor(t/60000); t-=m*60000; var s=Math.floor(t/1000), mm=t-s*1000;
     return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0')+':'+String(mm).padStart(3,'0'); }
   function fmtGap(ms){ var s=Math.floor(ms/1000), mm=ms%1000; return '+'+s+'.'+String(mm).padStart(3,'0'); }
 
-  function buildGrid(rows){ return rows.map(function(r){ return (r.c||[]).map(function(x){ return cellVal(x); }); }); }
-  function gv(G,r,c){ var row=G[r]; if(!row) return ''; var v=row[c]; return v==null?'':String(v).trim(); }
-  function findRow(G, from, test){ for(var r=from;r<G.length;r++){ if(test(G[r]||[], r)) return r; } return -1; }
-  function rowHasExact(row, text){ for(var c=0;c<row.length;c++){ if(String(row[c]||'').trim().toLowerCase()===text) return true; } return false; }
 
   function gviz(tab, range, cb){
     var base='https://docs.google.com/spreadsheets/d/'+WB+'/gviz/tq?sheet='+encodeURIComponent(tab)+
@@ -147,98 +106,8 @@
     document.head.appendChild(s);
   }
 
-  function parseHeats(G, start, end){
-    var runs=HEATS.runLabels.map(function(l){return {label:l, heats:[]};});
-    var curHeat='', rowsByHeat={};
-    for(var r=start;r<end;r++){
-      var hn=gv(G,r,HEATS.heatCol); if(hn) curHeat=hn;
-      if(!curHeat) continue;
-      HEATS.blocks.forEach(function(b,bi){
-        var num=gv(G,r,b.num), drv=gv(G,r,b.driver);
-        if(!drv&&!num) return;
-        if(num&&drv&&!carNames[num]) carNames[num]=drv;
-        if(!rowsByHeat[bi]) rowsByHeat[bi]={};
-        if(!rowsByHeat[bi][curHeat]) rowsByHeat[bi][curHeat]=[];
-        rowsByHeat[bi][curHeat].push({num:num, driver:drv, ms:parseTime(gv(G,r,b.time))});
-      });
-    }
-    HEATS.blocks.forEach(function(b,bi){ var map=rowsByHeat[bi]||{};
-      Object.keys(map).forEach(function(hn){ runs[bi].heats.push({heat:hn, entries:map[hn]}); }); });
-    // Events that don't run a Qualifying 4 (every event before 2026) have no rows
-    // in those columns — drop the run so it never renders as an empty column.
-    return runs.filter(function(run){ return run.heats.length; });
-  }
-  function deriveOverall(runs){
-    var best={};
-    runs.forEach(function(run){ run.heats.forEach(function(h){ h.entries.forEach(function(e){
-      if(e.ms==null||e.ms>=SENTINEL) return; var k=String(e.num);
-      if(!best[k]||e.ms<best[k].ms) best[k]={num:e.num,driver:e.driver,ms:e.ms,round:run.label};
-    });});});
-    var rows=Object.keys(best).map(function(k){var d=best[k];return {id:String(d.num),num:d.num,driver:d.driver,ms:d.ms,round:d.round};});
-    rows.sort(function(a,b){return a.ms-b.ms;});
-    return rows;
-  }
-  function parseFastestClass(G, start, end){
-    classMap={}; var order=[];
-    for(var r=start;r<end;r++){
-      var cls=gv(G,r,0), drv=gv(G,r,5), car=gv(G,r,4);
-      if(!cls||!drv) continue;
-      if(/^class$/i.test(cls)||/^driver(\s*name)?$/i.test(drv)||/^knockouts/i.test(cls)) continue;
-      if(car&&!carNames[car]) carNames[car]=drv;
-      classMap[norm(drv)]=cls;
-      if(order.indexOf(cls)===-1) order.push(cls);
-    }
-    order.sort(function(a,b){return a.localeCompare(b);});
-    classList=order;
-  }
   function classOf(driver){ return classMap[norm(driver)]||''; }
 
-  function parseKO(G, O, name, end){
-    
-    if(end==null) end=G.length;
-    var EMPTY={car:'',driver:'',time:''};
-    var slot=function(rr,c){ var R=O+rr; if(R>=end) return EMPTY;
-      var car=gv(G,R,c), driver=gv(G,R,c+1);
-      // Some events only fill the car # in early rounds; recover the name by car number.
-      if(car&&!driver&&carNames[car]) driver=carNames[car];
-      var tm=gv(G,R,c+2);
-      return {car:car, driver:driver, time:isZeroTime(tm)?'':tm}; };
-    // Same skeleton rule as the live board: keep every match of a round that
-    // has started, so a bracket the sheet never finished still lines up with
-    // the round it feeds instead of collapsing upwards.
-    var RKS=['R16','QF','SF','F'], all={};
-    RKS.forEach(function(rk){
-      var col=KO.carCol[rk];
-      all[rk]=KO.rounds[rk].map(function(m){ return {match:m[0], slot1:slot(m[1],col), slot2:slot(m[2],col)}; });
-    });
-    function hasData(rk){ return all[rk].some(function(m){ return m.slot1.car||m.slot1.driver||m.slot2.car||m.slot2.driver; }); }
-    var rounds={}, firstLive=-1;
-    for(var fi=0; fi<RKS.length; fi++){ if(hasData(RKS[fi])){ firstLive=fi; break; } }
-    if(firstLive>=0) RKS.slice(firstLive).forEach(function(rk){ rounds[rk]=all[rk]; });
-    var winnerRow=O+KO.winner.row;
-    var winnerCar=winnerRow<end ? gv(G, winnerRow, KO.winner.col) : '';
-    var fm=rounds['F'];
-    if(fm&&fm.length){ var f=fm[0];
-      if(winnerCar){ f.slot1.winner=f.slot1.car===winnerCar; f.slot2.winner=f.slot2.car===winnerCar; }
-      else{ var t0=parseTime(f.slot1.time),t1=parseTime(f.slot2.time);
-        if(t0!=null&&t1!=null){ f.slot1.winner=t0<=t1; f.slot2.winner=!f.slot1.winner; }
-        else if(t0!=null) f.slot1.winner=true; else if(t1!=null) f.slot2.winner=true; } }
-    return { name:name, rounds:rounds };
-  }
-  function knockoutName(G, O, i){
-    for(var r=O-1; r>=0 && r>O-6; r--){
-      var a=gv(G,r,0);
-      if(/^knockouts/i.test(a)){
-        var raw=a.replace(/^knockouts/i,'').trim();
-        if(/jr/i.test(raw)) return 'BimmaCup Jr.';
-        if(/touring/i.test(raw)) return 'Touring';
-        if(/awd/i.test(raw)) return 'AWD';
-        if(/bimma/i.test(raw)) return 'BimmaCup';
-        if(raw) return raw;
-      }
-    }
-    return KO_NAMES[i] || ('Class '+(i+1));
-  }
 
   function renderOverall(rows){
     var leaderMs=rows.length?rows[0].ms:null, html='';
@@ -247,9 +116,10 @@
       var gap=d.ms===leaderMs?'FASTEST':fmtGap(d.ms-leaderMs);
       var roundShort=d.round?'QF'+((d.round.match(/\d+/)||[''])[0]):'';
       var roundLbl=roundShort?'<span class="lb__round">'+roundShort+'</span>':'';
-      var clazz=classOf(d.driver);
+      // A row's own class first: one name can run two cars in two classes.
+      var clazz=d['class']||classOf(d.driver);
       var classLbl=clazz?'<span class="lb__rowclass">'+esc(clazz)+'</span>':'';
-      html+='<div class="'+cls+'" data-id="'+esc(d.id)+'">'+
+      html+='<div class="'+cls+'" data-id="'+esc(d.id)+'" data-cls="'+esc(clazz)+'">'+
         '<div class="lb__pos">'+pos+'</div><div class="lb__num">'+esc(String(d.num))+'</div>'+
         '<div class="lb__who"><div style="min-width:0"><div class="lb__name">'+esc(d.driver)+'</div>'+classLbl+'</div></div>'+
         '<div class="lb__end"><span class="lb__trend same">–</span>'+
@@ -273,7 +143,7 @@
           var dnf=e.ms==null||e.ms>=SENTINEL;
           var isHeatFastest=!dnf&&heatBest!==null&&e.ms===heatBest;
           var cls=dnf?'dnf':(e.ms===runBest?'best':'');
-          html+='<div class="lb__hentry'+(isHeatFastest?' heat-best':'')+'"><span class="lb__hnum">'+esc(String(e.num))+'</span>'+
+          html+='<div class="lb__hentry'+(isHeatFastest?' heat-best':'')+'" data-cls="'+esc(e.cls||'')+'"><span class="lb__hnum">'+esc(String(e.num))+'</span>'+
             '<span class="lb__hdrv">'+esc(e.driver)+'</span><span class="lb__htime '+cls+'">'+(dnf?'—':fmtTime(e.ms))+'</span></div>';
         });
         html+='</div></div>';
@@ -362,12 +232,14 @@
   function applyClassFilter(){
     document.querySelectorAll('#lbList .lb__row').forEach(function(row){
       var n=row.querySelector('.lb__name');
-      var ok=activeClass==='__all'||classOf(n?n.textContent:'')===activeClass;
+      var rc=row.dataset.cls!=null&&row.dataset.cls!=='' ? row.dataset.cls : classOf(n?n.textContent:'');
+      var ok=activeClass==='__all'||rc===activeClass;
       row.style.display=ok?'':'none';
     });
     document.querySelectorAll('#lbHeatGrid .lb__hentry').forEach(function(ent){
       var n=ent.querySelector('.lb__hdrv');
-      var ok=activeClass==='__all'||classOf(n?n.textContent:'')===activeClass;
+      var ec=ent.dataset.cls ? ent.dataset.cls : classOf(n?n.textContent:'');
+      var ok=activeClass==='__all'||ec===activeClass;
       ent.style.display=ok?'':'none';
     });
   }
@@ -380,58 +252,9 @@
   }
   Array.prototype.forEach.call(el('lbTabs').children, function(b){ b.addEventListener('click',function(){ setView(+b.dataset.view); }); });
 
-  function render(G, GK){
-    carNames={};
-    var heatsHdr = findRow(G, 0, function(row){ return rowHasExact(row, 'qualifying 1'); });
-    var fastTitle = findRow(G, 0, function(row){ return row.some(function(v){ return /^fastest qualifying/i.test(String(v).trim()); }); });
-    // Anchor knockout brackets on the "Knockouts X" title row: the bracket grid
-    // always starts on the next row. (Older code keyed on a literal "Round of 16"
-    // cell, which silently hid brackets that omit that header — e.g. the 21 Jun 2021 tab.)
-    var koHeaders=[];
-    for(var r=0;r<G.length;r++){ if(/^knockouts/i.test(String((G[r]||[])[0]||'').trim())) koHeaders.push(r); }
-    var firstKO = koHeaders.length ? koHeaders[0] : G.length;
-
-    var heatsEnd = fastTitle>=0 ? fastTitle : firstKO;
-    var runs = heatsHdr>=0 ? parseHeats(G, heatsHdr+1, heatsEnd) : [];
-
-    classMap={}; classList=[];
-    if(fastTitle>=0){
-      var fastHdr = findRow(G, fastTitle, function(row){ return rowHasExact(row, 'driver name'); });
-      if(fastHdr>=0) parseFastestClass(G, fastHdr+1, firstKO);
-    }
-
-    renderOverall(deriveOverall(runs));
-    renderHeats(runs);
-
-    /* Brackets come from the KO_RANGE grid so the semi-final times in column L
-       survive gviz's per-column type inference. It is a different fetch with its
-       own row numbering, so the "Knockouts" headers are located again inside it;
-       the koHeaders scanned above stay in G's coordinates and keep bounding the
-       qualifying section. Falls back to G if that second fetch failed. */
-    var K = G, koHeadersK = koHeaders;
-    if(GK && GK.length){
-      var hk=[];
-      for(var kr=0;kr<GK.length;kr++){ if(/^knockouts/i.test(String((GK[kr]||[])[0]||'').trim())) hk.push(kr); }
-      // Only trust the narrower grid if it still covers every bracket. If its
-      // start row has clipped one, fall back to the full grid: stale times beat
-      // a missing class.
-      if(hk.length>=koHeaders.length){ K=GK; koHeadersK=hk; }
-    }
-
-    knockoutData = koHeadersK
-      .map(function(hr,i){
-        var end = i+1<koHeadersK.length ? koHeadersK[i+1] : K.length;
-        return parseKO(K, hr+1, knockoutName(K, hr+1, i), end);
-      })
-      .filter(function(c){ return Object.keys(c.rounds).length; });
-    showKnockouts();
-  }
-
   /* An archived copy of the RallySprint "Web" tab (js/rsweb.js), read by
-     header label. Tabs archived before the Web tab existed go through render()
-     above until they are converted. */
+     header label. */
   function renderWeb(data){
-    carNames={};
     classMap={}; Object.keys(data.classMap||{}).forEach(function(k){ classMap[k]=data.classMap[k]; });
     classList=(data.classList||[]).slice().sort(function(a,b){ return a.localeCompare(b); });
     renderOverall(window.VRRsWeb.overall(data.runs));
@@ -531,32 +354,15 @@
       return;
     }
     var c=cache[ev.tab];
-    if(c){ if(c.web) renderWeb(c.web); else render(c.G, c.GK); enterDetail(ev); return; }
+    if(c){ renderWeb(c); enterDetail(ev); return; }
     showOnly('loading');
-    // Web-format tab? Read it by header label; otherwise fall back to the old layout.
-    if(window.VRRsWeb){
-      window.VRRsWeb.load(WB, {sheet:ev.tab}, function(got){
-        if(window.VRRsWeb.isWeb(got.q)){
-          var data=window.VRRsWeb.parse(got);
-          cache[ev.tab]={web:data}; renderWeb(data); enterDetail(ev); return;
-        }
-        loadLegacy(ev);
-      });
-      return;
-    }
-    loadLegacy(ev);
-  }
-  function loadLegacy(ev){
-    // Two ranges in parallel: the full tab for qualifying, and KO_RANGE for the
-    // brackets. Losing the second one only costs the SF times, so it is not fatal.
-    var pending=2, gMain=null, gKo=null, failed=false;
-    function done(){
-      if(--pending) return;
-      if(failed||gMain===null){ showOnly('error'); return; }
-      cache[ev.tab]={G:gMain, GK:gKo}; render(gMain, gKo); enterDetail(ev);
-    }
-    gviz(ev.tab, FETCH_RANGE, function(rows){ if(rows===null) failed=true; else gMain=buildGrid(rows); done(); });
-    gviz(ev.tab, KO_RANGE,    function(rows){ gKo = rows===null ? null : buildGrid(rows); done(); });
+    // Every RallySprint archive tab is a saved copy of the Web tab, read by header label.
+    if(!window.VRRsWeb){ showOnly('error'); return; }
+    window.VRRsWeb.load(WB, {sheet:ev.tab}, function(got){
+      if(!got || !window.VRRsWeb.isWeb(got.q)){ showOnly('error'); return; }
+      var data=window.VRRsWeb.parse(got);
+      cache[ev.tab]=data; renderWeb(data); enterDetail(ev);
+    });
   }
 
   var MONTHS={jan:0,feb:1,mar:2,apr:3,may:4,jun:5,jul:6,aug:7,sep:8,oct:9,nov:10,dec:11};

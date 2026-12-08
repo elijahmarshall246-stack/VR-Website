@@ -68,9 +68,6 @@
     el('lbQualifying').classList.toggle('hide',i!==0); el('lbKnockouts').classList.toggle('hide',i!==1);
     el('lbTitleSub').textContent = i===1 ? '· Knockouts' : '· Qualifying'; }
 
-  function avatarColor(n){let h=0;for(let i=0;i<n.length;i++)h=n.charCodeAt(i)+((h<<5)-h);return`hsl(${Math.abs(h)%360} 70% 62%)`;}
-  function initials(n){return n.split(/\s+/).map(w=>w[0]).slice(0,2).join('').toUpperCase();}
-
   /* ===== DERIVE OVERALL FROM HEATS ===== */
   function deriveOverall(runs){
     const best={};
